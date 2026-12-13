@@ -41,7 +41,7 @@ function goalContentForLLM(kind: GoalEventKind, state: GoalState): string {
 		case "budget_limited":
 			return budgetLimitPrompt(state);
 		case "paused":
-			return `The active goal has been paused by the user. Stop pursuing it for now and wait for further instructions.\n\nObjective: ${state.objective}`;
+			return `The active goal is paused. Stop pursuing it for now and wait for further instructions.\n\nObjective: ${state.objective}`;
 		case "cleared":
 			return `The active goal has been cleared by the user. Stop pursuing it.\n\nObjective was: ${state.objective}`;
 		case "complete":
@@ -180,28 +180,34 @@ Do not call update_goal unless the goal is actually complete.`;
  * doing real work continues at the floor delay while a goal that keeps finding nothing backs off and then stops.
  * `PI_GOAL_MIN_INTERVAL_MS=0` restores the old microtask behaviour.
  */
-function queueContinuation(pi: ExtensionAPI, state: GoalState, ctx?: ExtensionContext) {
+function queueContinuation(pi: ExtensionAPI, state: GoalState, ctx: ExtensionContext) {
 	if (continuationQueued || state.status !== "active") return;
 	const options = readPacingOptions();
 	const delay = continuationDelayMs(idleStreak, options);
 	continuationQueued = true;
 	if (delay <= 0) {
-		queueMicrotask(() => runContinuation(pi, state, options));
+		queueMicrotask(() => runContinuation(pi, state, options, ctx));
 		return;
 	}
-	continuationTimer = setTimeout(() => runContinuation(pi, state, options), delay);
+	continuationTimer = setTimeout(() => runContinuation(pi, state, options, ctx), delay);
 	const timer = continuationTimer as unknown as { unref?: () => void };
 	timer.unref?.();
 }
 
-function runContinuation(pi: ExtensionAPI, state: GoalState, options: ReturnType<typeof readPacingOptions>) {
+function runContinuation(
+	pi: ExtensionAPI,
+	state: GoalState,
+	options: ReturnType<typeof readPacingOptions>,
+	ctx: ExtensionContext,
+) {
 	continuationTimer = null;
 	continuationQueued = false;
 	if (!goal || goal.id !== state.id || goal.status !== "active") return;
 	if (shouldStopForIdle(idleStreak, options)) {
 		idleStreak = 0;
-		// Stop asking the model the same question. The human gets the reason and can resume.
-		emitGoalEvent(pi, "paused", { ...goal, status: "paused" }, { triggerTurn: true, deliverAs: "followUp" });
+		const paused: GoalState = { ...goal, status: "paused", updatedAt: Date.now() };
+		persist(pi, ctx, paused);
+		emitGoalEvent(pi, "paused", paused, { triggerTurn: true, deliverAs: "followUp" });
 		return;
 	}
 	emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
@@ -381,7 +387,7 @@ export default function piGoal(pi: ExtensionAPI) {
 				const next = { ...goal, status, updatedAt: now };
 				persist(pi, ctx, next);
 				emitGoalEvent(pi, status === "active" ? "resumed" : "paused", next);
-				if (status === "active" && ctx.isIdle()) queueContinuation(pi, next);
+				if (status === "active" && ctx.isIdle()) queueContinuation(pi, next, ctx);
 				return;
 			}
 
