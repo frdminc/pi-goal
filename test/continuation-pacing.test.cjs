@@ -3,15 +3,16 @@ const { test } = require("node:test");
 const { createJiti } = require("jiti");
 
 const jiti = createJiti(__filename);
-const { continuationDelayMs, readPacingOptions, shouldStopForIdle } = jiti("../.pi/extensions/pi-goal/continuation-pacing.ts");
+const { continuationDelayMs, readPacingOptions, shouldStopForCount, shouldStopForIdle } = jiti("../.pi/extensions/pi-goal/continuation-pacing.ts");
 
-const opts = { minIntervalMs: 30_000, maxIntervalMs: 30 * 60_000, maxIdleContinuations: 5 };
+const opts = { minIntervalMs: 30_000, maxIntervalMs: 30 * 60_000, maxIdleContinuations: 5, maxContinuations: 60 };
 
 test("defaults pace continuations instead of firing immediately", () => {
 	const o = readPacingOptions({});
 	assert.equal(o.minIntervalMs, 30_000);
 	assert.equal(o.maxIntervalMs, 30 * 60_000);
 	assert.equal(o.maxIdleContinuations, 5);
+	assert.equal(o.maxContinuations, 60);
 });
 
 test("env overrides are read, and nonsense falls back to defaults", () => {
@@ -20,6 +21,11 @@ test("env overrides are read, and nonsense falls back to defaults", () => {
 	assert.equal(readPacingOptions({ PI_GOAL_MIN_INTERVAL_MS: "-1" }).minIntervalMs, 30_000);
 	assert.equal(readPacingOptions({ PI_GOAL_MIN_INTERVAL_MS: "abc" }).minIntervalMs, 30_000);
 	assert.equal(readPacingOptions({ PI_GOAL_MAX_IDLE_CONTINUATIONS: "0" }).maxIdleContinuations, 5);
+	assert.equal(readPacingOptions({ PI_GOAL_MAX_CONTINUATIONS: "10" }).maxContinuations, 10);
+	assert.equal(readPacingOptions({ PI_GOAL_MAX_CONTINUATIONS: "0" }).maxContinuations, 0);
+	assert.equal(readPacingOptions({ PI_GOAL_MAX_CONTINUATIONS: "" }).maxContinuations, 60);
+	assert.equal(readPacingOptions({ PI_GOAL_MAX_CONTINUATIONS: "-1" }).maxContinuations, 60);
+	assert.equal(readPacingOptions({ PI_GOAL_MAX_CONTINUATIONS: "abc" }).maxContinuations, 60);
 	// a ceiling below the floor is raised to the floor rather than producing a negative window
 	const clamped = readPacingOptions({ PI_GOAL_MIN_INTERVAL_MS: "90000", PI_GOAL_MAX_INTERVAL_MS: "1000" });
 	assert.equal(clamped.maxIntervalMs, 90_000);
@@ -42,4 +48,10 @@ test("min interval 0 restores immediate continuations and never stops for idlene
 test("the goal pauses itself only after the configured idle streak", () => {
 	assert.equal(shouldStopForIdle(4, opts), false);
 	assert.equal(shouldStopForIdle(5, opts), true);
+});
+
+test("the goal pauses itself after the configured continuation count", () => {
+	assert.equal(shouldStopForCount(59, opts), false);
+	assert.equal(shouldStopForCount(60, opts), true);
+	assert.equal(shouldStopForCount(1000, { ...opts, maxContinuations: 0 }), false);
 });

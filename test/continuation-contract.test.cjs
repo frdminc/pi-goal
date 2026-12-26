@@ -15,6 +15,7 @@ test("persisting a non-active goal cancels any queued continuation", () => {
 test("agent_end paces continuation instead of firing on a microtask", () => {
 	assert.match(indexSource, /function queueContinuation\(pi: ExtensionAPI, state: GoalState, ctx: ExtensionContext\)/);
 	assert.match(indexSource, /continuationDelayMs\(idleStreak, options\)/);
+	assert.match(indexSource, /shouldStopForCount\(continuationCount, options\)/);
 	assert.match(indexSource, /shouldStopForIdle\(idleStreak, options\)/);
 });
 

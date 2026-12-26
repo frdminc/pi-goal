@@ -14,7 +14,7 @@ import {
 	normalizeTokenBudget,
 } from "./goal-state";
 import { tokenDeltaFromUsage, type UsageSnapshot } from "./usage";
-import { continuationDelayMs, readPacingOptions, shouldStopForIdle } from "./continuation-pacing";
+import { continuationDelayMs, readPacingOptions, shouldStopForCount, shouldStopForIdle } from "./continuation-pacing";
 
 const CUSTOM_TYPE = "pi-goal";
 const EVENT_TYPE = "pi-goal-event";
@@ -27,6 +27,7 @@ let continuationQueued = false;
 let continuationTimer: ReturnType<typeof setTimeout> | null = null;
 /** Consecutive turns that ended without using a tool: the signal that a goal is spinning rather than working. */
 let idleStreak = 0;
+let continuationCount = 0;
 let turnUsedTool = false;
 
 // The `content` field is what the LLM sees in the conversation history.
@@ -59,11 +60,15 @@ function emitGoalEvent(
 	state: GoalState,
 	options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 ) {
+	// One chat line per goal, not one per continuation. Continuations are silent by default, while lifecycle events
+	// (active, paused, resumed, cleared, complete, budget_limited) stay visible. Set PI_GOAL_VERBOSE_CONTINUATIONS=1
+	// to show continuations when debugging the loop.
+	const quiet = (process.env.PI_GOAL_VERBOSE_CONTINUATIONS ?? "") === "";
 	pi.sendMessage(
 		{
 			customType: EVENT_TYPE,
 			content: goalContentForLLM(kind, state),
-			display: true,
+			display: !(quiet && kind === "continuation"),
 			details: {
 				kind,
 				goal: state,
@@ -105,6 +110,9 @@ function syncGoalTools(pi: ExtensionAPI) {
 }
 
 function persist(pi: ExtensionAPI, ctx: ExtensionContext, next: GoalState | null) {
+	// The continuation ceiling is per goal, so a new or cleared goal starts from zero.
+	// persist() runs on every turn, so compare identity rather than resetting every call.
+	if ((next?.id ?? null) !== (goal?.id ?? null)) continuationCount = 0;
 	goal = next;
 	if (next?.status !== "active") {
 		continuationQueued = false;
@@ -203,13 +211,17 @@ function runContinuation(
 	continuationTimer = null;
 	continuationQueued = false;
 	if (!goal || goal.id !== state.id || goal.status !== "active") return;
-	if (shouldStopForIdle(idleStreak, options)) {
+	// Two stops: the idle valve catches repeated tool-free turns, while the continuation ceiling catches loops that
+	// keep taking small tool actions without finishing. Reset both on pause so /goal resume gets a fresh window.
+	if (shouldStopForCount(continuationCount, options) || shouldStopForIdle(idleStreak, options)) {
 		idleStreak = 0;
+		continuationCount = 0;
 		const paused: GoalState = { ...goal, status: "paused", updatedAt: Date.now() };
 		persist(pi, ctx, paused);
 		emitGoalEvent(pi, "paused", paused, { triggerTurn: true, deliverAs: "followUp" });
 		return;
 	}
+	continuationCount += 1;
 	emitGoalEvent(pi, "continuation", goal, { triggerTurn: true, deliverAs: "followUp" });
 }
 
@@ -415,6 +427,13 @@ export default function piGoal(pi: ExtensionAPI) {
 		goal = restored.goal;
 		statusBarEnabled = restored.statusBarEnabled;
 		continuationQueued = false;
+		if (continuationTimer) {
+			clearTimeout(continuationTimer);
+			continuationTimer = null;
+		}
+		idleStreak = 0;
+		continuationCount = 0;
+		turnUsedTool = false;
 		activeTurnStartedAt = null;
 		activeGoalThisTurnId = null;
 		// Keep create_goal available, and hide read/update tools unless there is an active goal to pursue.
